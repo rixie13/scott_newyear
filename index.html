@@ -242,7 +242,7 @@
     </div>
     <button onclick="loginOrRegister()">Я готов(а) расчехлять свой кэш</button>
     <div id="authMsg" class="msg"></div>
-    <p class="hint">Новичок? Придумай имя, пароль и секретное слово — аккаунт создастся сам. Олд? Входи как обычно (секретное поле игнорируй)</p>
+    <p class="hint">Новичок? Придумай имя, пароль и секретное слово — аккаунт создастся сам. Олд? Входи как обычно (секретное поле игнорируй). После обновления страницы вход сохраняется — не придётся вводить заново.</p>
     <hr>
     <button class="ghost" onclick="openRecovery()">Забыли пароль? Восстановить</button>
   </div>
@@ -369,18 +369,15 @@
 <script>
 /* =====================================================================
    ХРАНИЛИЩЕ + ОБЛАКО.
-   Раньше данные жили в localStorage — память одного браузера, поэтому
-   админ видел только то, что сохранено на его же устройстве.
-   Теперь каждая запись уходит в общую корзину jsonbin.io,
-   а при открытии сайта и каждые 30 секунд данные оттуда подтягиваются.
-   Если BIN_ID и BIN_KEY пустые — приложение работает по-старому,
-   только с localStorage (ничего не сломается).
+   Данные живут в общей корзине jsonbin.io, а при открытии сайта
+   и каждые 30 секунд оттуда подтягиваются. Если BIN_ID и BIN_KEY
+   пустые — приложение работает только с localStorage.
    ===================================================================== */
 const DB_KEY = 'secretSantaDB';
 
-/* ====== ВСТАВЬТЕ СВОИ ДАННЫЕ ОТ JSONBIN (шаги — под ответом) ====== */
-const BIN_ID  = '';   /* ID корзины, например '66f1a2b3c4d5e6f7a8b9c0d1' */
-const BIN_KEY = '';   /* X-Master-Key из личного кабинета jsonbin        */
+/* ====== ВСТАВЬТЕ СВОИ ДАННЫЕ ОТ JSONBIN ====== */
+const BIN_ID  = '';   /* ID корзины */
+const BIN_KEY = '';   /* X-Master-Key из личного кабинета jsonbin */
 const BIN_URL = (BIN_ID && BIN_KEY) ? ('https://api.jsonbin.io/v3/b/' + BIN_ID) : null;
 
 function loadLocal(){
@@ -390,10 +387,8 @@ function loadLocal(){
 
 let dbCache = loadLocal();
 
-/* Весь код приложения читает базу через loadDB() — так же, как раньше */
 function loadDB(){ return dbCache; }
 
-/* Запись: в локальную копию сразу, в облако — фоновой очередью */
 function saveDB(db){
   dbCache = db;
   localStorage.setItem(DB_KEY, JSON.stringify(db));
@@ -413,8 +408,6 @@ function pushRemote(db){
   ).catch(() => {});
 }
 
-/* Слияние локальной и облачной копий, чтобы никто ничего не потерял:
-   вишлист берётся более длинный, пустые поля дополняются друг другом */
 function mergeDB(local, remote){
   const users = {};
   const names = new Set([
@@ -479,21 +472,72 @@ function refreshCurrentView(){
     renderNotify(dbCache);
   } else {
     const fresh = dbCache.users[currentUser.name];
-    if (fresh){ currentUser = fresh; }
+    if (fresh){ currentUser = fresh; currentUser.name = Object.keys(dbCache.users).find(n => dbCache.users[n] === fresh) || currentUser.name; }
     renderMyWishes();
     renderMyAssign();
   }
 }
 
+/* =====================================================================
+   СЕССИЯ. После обновления страницы вход сохраняется:
+   приложение сразу открывает кабинет или админку, а данные
+   подтягиваются из облака. Сбрасывается только кнопкой «Выйти».
+   ===================================================================== */
+const SESSION_KEY = 'secretSantaSession';
+
+function saveSession(isAdmin, name){
+  localStorage.setItem(SESSION_KEY, JSON.stringify({ isAdmin, name: name || '' }));
+}
+
+function clearSession(){
+  localStorage.removeItem(SESSION_KEY);
+}
+
+function restoreSession(){
+  let s = null;
+  try { s = JSON.parse(localStorage.getItem(SESSION_KEY) || 'null'); } catch(e){ s = null; }
+  if (!s) return;
+
+  if (s.isAdmin){
+    currentUser = { __admin:true, name:'Администратор' };
+    document.getElementById('authCard').classList.add('hidden');
+    document.getElementById('recoveryCard').classList.add('hidden');
+    document.getElementById('adminPanel').classList.remove('hidden');
+    renderAdmin();
+    renderNotify(dbCache);
+    showToast('С возвращением! Админка открыта');
+    return;
+  }
+
+  const u = dbCache.users[s.name];
+  if (u){
+    currentUser = u;
+    currentUser.name = s.name;
+    document.getElementById('authCard').classList.add('hidden');
+    document.getElementById('recoveryCard').classList.add('hidden');
+    document.getElementById('userPanel').classList.remove('hidden');
+    document.getElementById('userName').textContent = s.name;
+    document.getElementById('mp').value = currentUser.mp || 'Wildberries';
+    document.getElementById('addr').value = currentUser.addr || '';
+    document.getElementById('myVk').value = currentUser.vk || '';
+    document.getElementById('mySecret').value = currentUser.secret || '';
+    renderMyWishes();
+    renderMyAssign();
+    showToast(`С возвращением, ${s.name}!`);
+  } else {
+    /* аккаунт удалили из облака — сессию сбрасываем */
+    clearSession();
+  }
+}
+
 /* Автообновление: сразу после загрузки и каждые 30 секунд */
 pullRemote(true);
+restoreSession();
 setInterval(() => pullRemote(false), 30000);
 
 /* ====== ДАННЫЕ АДМИНА (смените при желании) ====== */
 const ADMIN_LOGIN    = 'admin';      // логин администратора
 const ADMIN_PASSWORD = 'santa2026';  // пароль администратора
-
-let currentUser = null;
 
 /* ================= ОБРАТНЫЙ ОТСЧЁТ ================= */
 function tick(){
@@ -661,12 +705,13 @@ function loginOrRegister(){
   /* --- вход администратора: логин + пароль --- */
   if (name === ADMIN_LOGIN && pass === ADMIN_PASSWORD){
     currentUser = { __admin:true, name:'Администратор' };
+    saveSession(true, 'admin');
     document.getElementById('authCard').classList.add('hidden');
     document.getElementById('recoveryCard').classList.add('hidden');
     document.getElementById('adminPanel').classList.remove('hidden');
     renderAdmin();
     renderNotify(loadDB());
-    pullRemote(false); /* свежие данные из облака сразу при входе */
+    pullRemote(false);
     showToast('Панель администратора открыта');
     return;
   }
@@ -682,6 +727,7 @@ function loginOrRegister(){
   }
   currentUser = db.users[name];
   currentUser.name = name;
+  saveSession(false, name);
   document.getElementById('authCard').classList.add('hidden');
   document.getElementById('recoveryCard').classList.add('hidden');
   document.getElementById('userPanel').classList.remove('hidden');
@@ -692,11 +738,12 @@ function loginOrRegister(){
   document.getElementById('mySecret').value = currentUser.secret || '';
   renderMyWishes();
   renderMyAssign();
-  pullRemote(false); /* подтянуть чужие сохранения и свой профиль с других устройств */
+  pullRemote(false);
 }
 
 function logout(){
   currentUser = null;
+  clearSession();
   document.getElementById('userPanel').classList.add('hidden');
   document.getElementById('adminPanel').classList.add('hidden');
   document.getElementById('recoveryCard').classList.add('hidden');
